@@ -1,6 +1,9 @@
 {
   "domain": "t1203_liberate",
   "name": "T1203-Liberate",
+  "categories": [
+    "plugs_switches"
+  ],
   "codeowners": [
     "@nem64"
   ],
