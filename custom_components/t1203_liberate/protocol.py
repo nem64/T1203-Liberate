@@ -130,12 +130,20 @@ class DevMessage:
         return bool(self.fields.get(2)) if self.kind == STATUS else None
 
     @property
-    def power_raw(self) -> int | None:
-        if self.kind == STATUS:
-            return self.fields.get(3)
-        if self.kind == ELECTRIC:
-            return self.fields.get(2)
-        return None
+    def power_w(self) -> float | None:
+        """Status field 3: live power in mW (calibration factor x meter pulse rate)."""
+        v = self.fields.get(3) if self.kind == STATUS else None
+        return None if v is None else v / 1000
+
+    @property
+    def energy_wh(self) -> int | None:
+        """Electric field 2: whole Wh used since the previous (acked) electric report."""
+        return self.fields.get(2) if self.kind == ELECTRIC else None
+
+    @property
+    def on_time_s(self) -> int | None:
+        """Electric field 3: seconds the relay was on since the previous report."""
+        return self.fields.get(3) if self.kind == ELECTRIC else None
 
     @property
     def signal(self) -> int | None:
@@ -144,6 +152,7 @@ class DevMessage:
 
     @property
     def heartbeat_seq(self) -> int | None:
+        """Status field 5 (a millisecond tick); echoed back in the status ack."""
         return self.fields.get(5) if self.kind == STATUS else None
 
     @property

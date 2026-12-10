@@ -54,8 +54,11 @@ set to local network only.
 *Add from link* with this repo's URL. Otherwise, copy `custom_components/t1203_liberate/` to
 `/config/custom_components/` and restart HA. Then accept the **Discovered: T1203-Liberate** card.
 
-You get a switch with live state, a Wi-Fi signal sensor, a raw power sensor (disabled by
-default) and availability.
+Each plug gets:
+- **Switch:** live relay state, including button presses.
+- **Power (W):** refreshed every 30 s.
+- **Energy (kWh):** from the plug's own meter, ready for the Energy dashboard.
+- **Wi-Fi signal** and availability.
 
 ## Notes
 

@@ -5,18 +5,20 @@ import itertools
 from functools import partial
 import logging
 import time
+from datetime import timedelta
 from dataclasses import dataclass, field
 
 from homeassistant.components import mqtt
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from . import protocol as p
 from .const import (
     SIGNAL_DEVICE_UPDATE,
     SIGNAL_NEW_DEVICE,
+    STATUS_POLL_INTERVAL,
     SUB_DEV_CMD,
     SUB_PUH,
     SUB_WILL,
@@ -35,7 +37,10 @@ class PlugState:
     available: bool = False
     is_on: bool | None = None
     signal: int | None = None
-    power_raw: int | None = None
+    power_w: float | None = None
+    # Wh reported since HA started; the energy sensor adds its restored total on top
+    energy_wh_since_start: int = 0
+    last_electric_session: int | None = field(default=None, repr=False)
     firmware: str | None = None
     ip: str | None = None
     ssid: str | None = None
@@ -59,6 +64,9 @@ class T1203LiberateHub:
             self._unsubs.append(
                 await mqtt.async_subscribe(self.hass, topic, self._on_message, qos=1, encoding=None)
             )
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._poll, timedelta(seconds=STATUS_POLL_INTERVAL))
+        )
 
     async def async_stop(self) -> None:
         for unsub in [*self._unsubs, *self._requery.values()]:
@@ -89,6 +97,13 @@ class T1203LiberateHub:
             return
         plug.last_time_sync = now
         await self._publish(plug, "SUB_MESSAGE", p.encode_time_sync(self._next_session(), dt_util.now()))
+
+    @callback
+    def _poll(self, _now=None) -> None:
+        """Ask every online plug for its status (live power is only sent on request)."""
+        for plug in self.plugs.values():
+            if plug.available:
+                self.hass.async_create_task(self.async_query(plug.device_id))
 
     # ------------------------------------------------------------- incoming --
     def _plug_for(self, topic: p.Topic) -> PlugState:
@@ -164,7 +179,8 @@ class T1203LiberateHub:
             plug.is_on = dm.is_on
             if dm.signal is not None:
                 plug.signal = dm.signal
-            plug.power_raw = dm.power_raw
+            if dm.power_w is not None:
+                plug.power_w = dm.power_w
             if dm.heartbeat_seq is not None:
                 self.hass.async_create_task(
                     self._publish(plug, "SUB_MESSAGE", p.encode_heartbeat_ack(dm.session_id, dm.heartbeat_seq))
@@ -172,7 +188,10 @@ class T1203LiberateHub:
         elif dm.kind == p.NOTIFY and dm.notify_type in (p.NOTIFY_HELLO, p.NOTIFY_NEED_SYNC):
             self.hass.async_create_task(self.async_time_sync(plug.device_id))
         elif dm.kind == p.ELECTRIC:
-            plug.power_raw = dm.power_raw
+            # unacked reports are retransmitted with the same session id: count each once
+            if dm.session_id != plug.last_electric_session and dm.energy_wh:
+                plug.energy_wh_since_start += dm.energy_wh
+            plug.last_electric_session = dm.session_id
             self.hass.async_create_task(
                 self._publish(plug, "SUB_MESSAGE", p.encode_electric_ack(dm.session_id))
             )

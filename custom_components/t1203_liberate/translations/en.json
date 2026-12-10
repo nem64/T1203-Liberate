@@ -13,8 +13,7 @@
   },
   "entity": {
     "sensor": {
-      "signal": { "name": "Wi-Fi signal" },
-      "power_raw": { "name": "Power (raw)" }
+      "signal": { "name": "Wi-Fi signal" }
     }
   }
 }
