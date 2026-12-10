@@ -1,0 +1,20 @@
+{
+  "domain": "t1203_liberate",
+  "name": "T1203-Liberate",
+  "codeowners": [
+    "@nem64"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "mqtt"
+  ],
+  "documentation": "https://github.com/nem64/T1203-Liberate",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/nem64/T1203-Liberate/issues",
+  "mqtt": [
+    "DEVICE/+/+/WILL"
+  ],
+  "requirements": [],
+  "version": "1.0.0"
+}

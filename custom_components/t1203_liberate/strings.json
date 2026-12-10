@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "T1203-Liberate",
+        "description": "Patched eufy plugs connect to your MQTT broker and are added automatically."
+      }
+    },
+    "abort": {
+      "already_configured": "T1203-Liberate is already set up.",
+      "mqtt_not_ready": "The MQTT integration must be set up first."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "signal": { "name": "Wi-Fi signal" },
+      "power_raw": { "name": "Power (raw)" }
+    }
+  }
+}

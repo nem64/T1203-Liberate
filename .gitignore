@@ -1,0 +1,22 @@
+# Allowlist: only these paths are ever committed. Everything else in this folder
+# (research notes, eufy firmware images, broker secrets, plugs.json, venvs) stays local.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/hacs.json
+!/.github/
+!/custom_components/
+!/tools/
+!/firmware/
+/firmware/*
+!/firmware/.gitkeep
+
+/tools/*
+!/tools/eufy_plug.py
+!/tools/eufy_ota.py
+!/tools/patch_fw.py
+!/tools/requirements.txt
+
+__pycache__/
+*.pyc
