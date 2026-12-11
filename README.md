@@ -15,7 +15,16 @@ on the same network.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
+.venv/bin/python tools/liberate.py
 ```
+
+`liberate.py` walks you through everything below:
+- settings and the MQTT login
+- adding a plug
+- downloading and patching the firmware
+- flashing, with a dry run first
+
+Steps 1–3 below do the same by hand.
 
 **1. Get the plug on Wi-Fi without the app.** Hold the button for 5 s, join the plug's
 `eufy Smart Plug_XXXX` hotspot, then run:

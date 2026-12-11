@@ -17,6 +17,7 @@
 !/tools/eufy_ota.py
 !/tools/patch_fw.py
 !/tools/requirements.txt
+!/tools/liberate.py
 
 __pycache__/
 *.pyc
