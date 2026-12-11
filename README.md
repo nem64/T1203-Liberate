@@ -10,58 +10,35 @@ for the eufy cloud, with push updates.
 
 ## Setup
 
-You need HA with MQTT (for example, the Mosquitto add-on) and Python 3.9+ on a computer
-on the same network.
+You need Home Assistant with MQTT (for example, the Mosquitto add-on), and a computer
+with Wi-Fi and Python 3.9+ on the same network as the plugs.
+
+**1. Convert each plug.** Run the setup script:
 
 ```bash
+git clone https://github.com/nem64/T1203-Liberate.git && cd T1203-Liberate
 python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 .venv/bin/python tools/liberate.py
 ```
 
-`liberate.py` walks you through everything below:
-- settings and the MQTT login
-- adding a plug
-- downloading and patching the firmware
-- flashing, with a dry run first
+On first run it asks for your broker address and an MQTT login. These are built into
+the firmware of every plug you convert. Then it walks you through four steps:
+1. Put the plug on your Wi-Fi without the eufy app. You hold the plug's button and join
+   its setup network when the script tells you to.
+2. Find the plug on your network.
+3. Download eufy's stock firmware, then patch it.
+4. Flash it over Wi-Fi. A dry run comes first, and every chunk is verified.
 
-Steps 1–3 below do the same by hand.
+Run the script again for each further plug. It remembers your settings.
 
-**1. Get the plug on Wi-Fi without the app.** Hold the button for 5 s, join the plug's
-`eufy Smart Plug_XXXX` hotspot, then run:
+**2. Add the login to your broker.** The script shows it at the end. Add it to the
+Mosquitto add-on's `logins`, or create a Home Assistant user with the same name and
+password.
 
-```bash
-.venv/bin/python tools/eufy_plug.py provision --ssid "<2.4 GHz SSID>" --name kitchen
-.venv/bin/python tools/eufy_plug.py status --name kitchen --host <plug-ip>   # MAC 58:b3:fc:…
-```
-
-**2. Build the firmware.** Download eufy's stock v1.4.1 image (not redistributed here),
-then patch it:
-
-```bash
-curl -o firmware/Eufy_T1203_V1.4.1_OTA_MP.bin \
-  https://d3pkbgk01oouhl.cloudfront.net/upgrade/prod/1596175979243077_Eufy_T1203_V1.4.1_OTA_MP.bin
-python3 tools/patch_fw.py --broker 192.168.1.10 --no-tls \
-  --mqtt-user eufy-plugs --mqtt-pass '<password>' -o firmware/local.bin
-```
-
-- `--broker` takes an IPv4 address or a hostname of up to 23 characters.
-- `--no-tls` switches to plain MQTT on port 1883 (change it with `--port`).
-- Without `--mqtt-user` and `--mqtt-pass`, each plug logs in with its device ID as both
-  username and password.
-
-**3. Flash it over the LAN** with the dry run first. Every chunk is read back and verified.
-
-```bash
-.venv/bin/python tools/eufy_ota.py kitchen firmware/local.bin --dry-run
-.venv/bin/python tools/eufy_ota.py kitchen firmware/local.bin
-```
-
-**4. Add the login to your broker.** Use a Mosquitto add-on `logins` entry, or an HA user
-set to local network only.
-
-**5. Install the integration.** In HA 2026.11 or later, use Settings → Marketplace →
-*Add from link* with this repo's URL. Otherwise, copy `custom_components/t1203_liberate/` to
-`/config/custom_components/` and restart HA. Then accept the **Discovered: T1203-Liberate** card.
+**3. Install the integration.** In Home Assistant 2026.11 or later, go to Settings →
+Marketplace → *Add from link* and use this repo's URL. Otherwise, copy
+`custom_components/t1203_liberate/` to `/config/custom_components/` and restart Home
+Assistant. Converted plugs then appear as a **Discovered: T1203-Liberate** card.
 
 Each plug gets:
 - **Switch:** live relay state, including button presses.
@@ -72,8 +49,10 @@ Each plug gets:
 ## Notes
 
 - Keep the plugs on an isolated network. Their LAN control and update port (TCP 55556)
-  stays open, and `--no-tls` MQTT is unencrypted.
+  stays open, and plain MQTT is unencrypted.
 - Every relay change writes to the plug's flash, so avoid automations that toggle rapidly.
-- Only the T1203 with firmware v1.4.1 is supported. `patch_fw.py` refuses any other image.
+- Only the T1203 is supported. The patches are made to eufy's last firmware, v1.4.1.
+- To go back to stock firmware, run
+  `.venv/bin/python tools/eufy_ota.py <plug-name> firmware/Eufy_T1203_V1.4.1_OTA_MP.bin`.
 
 Released into the public domain under the Unlicense. eufy is a trademark of Anker Innovations.
