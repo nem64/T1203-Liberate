@@ -113,9 +113,17 @@ def edit_settings(old: dict | None) -> dict:
         if valid_cred(user, len(patch_fw.USER_ORIG) - 1):
             break
         info("Use printable ASCII without spaces or %, up to 48 characters.")
-    pw = old.get("mqtt_pass")
-    if not pw or yes("Generate a new MQTT password?", False):
-        pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
+    pw_max = len(patch_fw.PASS_ORIG) - 1
+    keep = " (Enter keeps the current one)" if old.get("mqtt_pass") else " (Enter generates one)"
+    while True:
+        pw = getpass.getpass(f"  MQTT password{keep}: ").strip()
+        if not pw:
+            pw = old.get("mqtt_pass") or "".join(
+                secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
+            break
+        if valid_cred(pw, pw_max):
+            break
+        info(f"Use printable ASCII without spaces or %, up to {pw_max} characters.")
     ssid = ask("2.4 GHz Wi-Fi network for the plugs", old.get("ssid"))
     s = {"broker": broker, "tls": tls, "port": port, "mqtt_user": user, "mqtt_pass": pw, "ssid": ssid}
     save_settings(s)
