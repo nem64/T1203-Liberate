@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Interactive T1203-Liberate setup: add plugs, flash them, control them.
+"""Guided conversion of a stock eufy T1203 plug to local MQTT firmware.
 
 usage: .venv/bin/python tools/liberate.py
 
-Settings (broker, MQTT login, Wi-Fi name) are kept in tools/liberate.json.
+Settings (broker, MQTT login, Wi-Fi name) are saved in tools/liberate.json.
 """
 from __future__ import annotations
 
@@ -28,31 +28,57 @@ SETTINGS = os.path.join(HERE, "liberate.json")
 FW_DIR = os.path.normpath(os.path.join(HERE, os.pardir, "firmware"))
 STOCK = os.path.join(FW_DIR, "Eufy_T1203_V1.4.1_OTA_MP.bin")
 BUILT = os.path.join(FW_DIR, "Eufy_T1203_V1.4.1_liberated.bin")
+STEPS = 4
+
+TTY = sys.stdout.isatty()
+BOLD, DIM, RESET = ("\033[1m", "\033[2m", "\033[0m") if TTY else ("", "", "")
 
 
-# ------------------------------------------------------------------ helpers --
+class Abort(Exception):
+    """Stop the wizard with a message."""
+
+
+# ---------------------------------------------------------------------- ui --
+def step(n: int, title: str) -> None:
+    print(f"\n{BOLD}Step {n} of {STEPS} · {title}{RESET}")
+
+
+def info(msg: str = "") -> None:
+    print(f"  {msg}" if msg else "")
+
+
+def ok(msg: str) -> None:
+    print(f"  ✓ {msg}")
+
+
 def ask(prompt: str, default: str | None = None) -> str:
-    suffix = f" [{default}]" if default else ""
+    hint = f" {DIM}[{default}]{RESET}" if default else ""
     while True:
-        v = input(f"{prompt}{suffix}: ").strip()
+        v = input(f"  {prompt}{hint}: ").strip()
         if v or default is not None:
             return v or default
-        print("  (required)")
+        info("(required)")
 
 
-def yes(prompt: str, default: bool = False) -> bool:
-    v = input(f"{prompt} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+def yes(prompt: str, default: bool = True) -> bool:
+    v = input(f"  {prompt} {DIM}[{'Y/n' if default else 'y/N'}]{RESET} ").strip().lower()
     return default if not v else v.startswith("y")
 
 
-def pause(msg: str) -> None:
-    input(f"{msg}\n  Press Enter to continue... ")
+def wait(msg: str) -> None:
+    input(f"  {msg} {DIM}(Enter){RESET} ")
 
 
-def run_tool(script: str, *args: str) -> bool:
-    return subprocess.call([sys.executable, os.path.join(HERE, script), *args]) == 0
+def choose(prompt: str, options: list[str]) -> int:
+    for i, o in enumerate(options, 1):
+        info(f"{i}) {o}")
+    while True:
+        v = input(f"  {prompt}: ").strip()
+        if v.isdigit() and 1 <= int(v) <= len(options):
+            return int(v) - 1
 
 
+# ---------------------------------------------------------------- settings --
 def load_settings() -> dict | None:
     if os.path.exists(SETTINGS):
         with open(SETTINGS) as f:
@@ -70,83 +96,80 @@ def valid_cred(v: str, maxlen: int) -> bool:
     return 1 <= len(v) <= maxlen and "%" not in v and all(32 < ord(c) < 127 for c in v)
 
 
-def show_login(s: dict) -> None:
-    print("\nThe plugs log in to your MQTT broker with this login. With the Mosquitto add-on,")
-    print("add it under the add-on's Configuration -> logins (or create a Home Assistant user")
-    print("with the same name and password), then restart the add-on:\n")
-    print("  logins:")
-    print(f"    - username: {s['mqtt_user']}")
-    print(f"      password: {s['mqtt_pass']}\n")
-
-
-def plug_status(cfg: dict) -> str:
-    if not cfg.get("host"):
-        return "no IP saved"
-    try:
-        with e.Plug(cfg["host"], cfg["keycode"], timeout=3) as p:
-            return "on" if p.is_on() else "off"
-    except OSError:
-        return "unreachable"
-    except Exception as ex:  # noqa: BLE001
-        return f"error ({ex})"
-
-
-def pick_plug(plugs: dict) -> str | None:
-    names = list(plugs)
-    if not names:
-        print("No plugs yet. Add one first.")
-        return None
-    for i, n in enumerate(names, 1):
-        print(f"  {i}) {n}  {plugs[n].get('host') or ''}")
-    v = input("Plug number (Enter to cancel): ").strip()
-    if v.isdigit() and 1 <= int(v) <= len(names):
-        return names[int(v) - 1]
-    return None
-
-
-# ----------------------------------------------------------------- settings --
-def setup_settings(old: dict | None = None) -> dict:
+def edit_settings(old: dict | None) -> dict:
     old = old or {}
-    print("\n== Settings ==")
     while True:
-        broker = ask("MQTT broker IP address or hostname (your Home Assistant / Mosquitto host)",
-                     old.get("broker"))
+        broker = ask("MQTT broker IP or hostname", old.get("broker"))
         try:
             patch_fw.validate_broker(broker)
             break
         except ValueError as ex:
-            print(f"  {ex}")
-    tls = yes("Use TLS? (No = plain MQTT on 1883, the usual choice for a LAN broker)", old.get("tls", False))
+            info(str(ex))
+    tls = yes("Use TLS? (most LAN brokers don't)", old.get("tls", False))
     port = int(ask("Broker port", str(old.get("port") or (443 if tls else 1883))))
     user = old.get("mqtt_user") or "eufy-plugs"
     while True:
-        user = ask("MQTT username shared by all plugs", user)
+        user = ask("MQTT username for the plugs", user)
         if valid_cred(user, len(patch_fw.USER_ORIG) - 1):
             break
-        print("  printable ASCII, no spaces or %, max 48 characters")
+        info("Use printable ASCII without spaces or %, up to 48 characters.")
     pw = old.get("mqtt_pass")
-    if not pw or yes("Generate a new MQTT password?", not pw):
+    if not pw or yes("Generate a new MQTT password?", False):
         pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
-    ssid = ask("2.4 GHz Wi-Fi network the plugs should join", old.get("ssid"))
+    ssid = ask("2.4 GHz Wi-Fi network for the plugs", old.get("ssid"))
     s = {"broker": broker, "tls": tls, "port": port, "mqtt_user": user, "mqtt_pass": pw, "ssid": ssid}
     save_settings(s)
-    print(f"Saved to {SETTINGS}")
-    show_login(s)
     return s
 
 
-# ---------------------------------------------------------------- add plug --
-def find_plug_ip(known_hosts: set[str]) -> str | None:
-    print("\nFind the plug's IP address in your router's DHCP leases (its MAC starts with 58:b3:fc),")
-    print("or let this script scan a subnet for eufy plugs.")
-    v = ask("Plug IP, or a subnet to scan like 192.168.1.0/24")
-    if "/" not in v:
-        return v
-    try:
-        hosts = [str(h) for h in ipaddress.ip_network(v, strict=False).hosts()]
-    except ValueError:
-        print("  not a valid subnet")
-        return None
+def summary(s: dict) -> None:
+    info(f"Broker  {s['broker']}:{s['port']} ({'TLS' if s['tls'] else 'plain MQTT'})")
+    info(f"Login   {s['mqtt_user']}")
+    info(f"Wi-Fi   {s['ssid']}")
+
+
+def settings() -> dict:
+    s = load_settings()
+    print(f"\n{BOLD}Settings{RESET}")
+    if s is None:
+        info("First run: these are baked into the firmware of every plug you convert.")
+        return edit_settings(None)
+    summary(s)
+    return s if yes("Use these?") else edit_settings(s)
+
+
+# ------------------------------------------------------------- 1. Wi-Fi ---
+def connect_wifi(s: dict) -> str:
+    step(1, "Connect the plug to Wi-Fi")
+    saved = e.load_config()
+    if saved and yes("Use a plug this script has set up before?", False):
+        names = list(saved)
+        return names[choose("Plug", [f"{n}  {saved[n].get('host') or ''}" for n in names])]
+
+    info("1. Plug it in and hold the button for about 5 seconds (setup mode).")
+    info("2. Join the Wi-Fi network 'eufy Smart Plug_XXXX' on this computer.")
+    wait("Ready?")
+    name = ask("Name for this plug", "plug")
+    if name in saved and not yes(f"'{name}' exists. Replace it?", False):
+        raise Abort("cancelled")
+    ssid = ask("Wi-Fi network for the plug", s["ssid"])
+    pw = getpass.getpass(f"  Password for '{ssid}' (not saved): ")
+    while True:
+        try:
+            e.provision(ssid, pw, name, verbose=False)
+            break
+        except (RuntimeError, OSError) as ex:
+            info(f"No luck: {ex}")
+            if not yes("Try again?"):
+                raise Abort("plug not set up") from None
+    ok("Plug accepted the Wi-Fi details")
+    wait("Now rejoin your normal network.")
+    return name
+
+
+# ------------------------------------------------------------ 2. find IP --
+def scan(subnet: str) -> list[str]:
+    hosts = [str(h) for h in ipaddress.ip_network(subnet, strict=False).hosts()]
 
     def probe(ip: str) -> str | None:
         try:
@@ -155,178 +178,124 @@ def find_plug_ip(known_hosts: set[str]) -> str | None:
         except OSError:
             return None
 
-    print(f"  scanning {len(hosts)} addresses...")
     with ThreadPoolExecutor(64) as pool:
-        found = [ip for ip in pool.map(probe, hosts) if ip]
-    new = [ip for ip in found if ip not in known_hosts]
-    print(f"  eufy plugs found: {', '.join(found) or 'none'}")
-    if len(new) == 1:
-        print(f"  new plug: {new[0]}")
-        return new[0]
-    if new:
-        return ask("Several new plugs answered; which IP is this one?", new[0])
-    print("  no new plug found (it can take a minute to join Wi-Fi)")
-    return None
+        return [ip for ip in pool.map(probe, hosts) if ip]
 
 
-def add_plug(s: dict) -> None:
-    print("\n== Add a new plug ==")
-    print("1. Plug it in and hold its button for about 5 seconds to enter setup mode.")
-    print("2. On this computer, join the Wi-Fi network named 'eufy Smart Plug_XXXX'.")
-    pause("")
-    plugs = e.load_config()
-    name = ask("Name for this plug (e.g. kitchen)")
-    if name in plugs and not yes(f"'{name}' already exists. Replace it?"):
+def reachable(cfg: dict) -> bool:
+    try:
+        with e.Plug(cfg["host"], cfg["keycode"], timeout=3) as p:
+            p.is_on()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def find_plug(name: str) -> None:
+    step(2, "Find the plug on your network")
+    cfg = e.load_config()
+    if cfg[name].get("host") and reachable(cfg[name]):
+        ok(f"{name} is at {cfg[name]['host']}")
         return
-    ssid = ask("Wi-Fi network for the plug (2.4 GHz)", s["ssid"])
-    pw = getpass.getpass(f"Password for '{ssid}' (not stored): ")
+    info("Enter its IP (router DHCP list, MAC starts with 58:b3:fc)")
+    info("or a subnet to scan, like 192.168.1.0/24.")
+    known = {c.get("host") for n, c in cfg.items() if n != name}
     while True:
-        try:
-            info = e.provision(ssid, pw, name)
-            break
-        except (RuntimeError, OSError) as ex:
-            print(f"  failed: {ex}")
-            if not yes("Retry? (check you're still on the plug's network)", True):
-                return
-    print(f"Plug accepted the Wi-Fi details. Local key {info['keycode']} saved.")
-    pause("\nNow reconnect this computer to your normal network.")
-
-    known = {c.get("host") for n, c in e.load_config().items() if n != name}
-    while True:
-        ip = find_plug_ip(known)
-        if ip:
-            cfg = e.load_config()
-            cfg[name]["host"] = ip
+        v = ask("IP or subnet")
+        ip = v
+        if "/" in v:
+            try:
+                found = [h for h in scan(v) if h not in known]
+            except ValueError:
+                info("That isn't a valid subnet.")
+                continue
+            if not found:
+                info("No new plug found. It can take a minute to join Wi-Fi.")
+                continue
+            ip = found[0] if len(found) == 1 else found[choose("Several plugs answered", found)]
+        cfg[name]["host"] = ip
+        if reachable(cfg[name]):
             e.save_config(cfg)
-            st = plug_status(cfg[name])
-            print(f"  {name} @ {ip}: {st}")
-            if st in ("on", "off"):
-                break
-        if not yes("Try again?", True):
+            ok(f"{name} is at {ip}")
             return
-    if yes(f"\nConvert '{name}' to local firmware now?", True):
-        convert(s, name)
+        info(f"No plug answering at {ip}.")
 
 
-# ------------------------------------------------------------------- flash --
-def ensure_stock() -> bool:
-    def md5_ok() -> bool:
+# ---------------------------------------------------------- 3. firmware --
+def build_firmware(s: dict) -> None:
+    step(3, "Build the firmware")
+
+    def stock_ok() -> bool:
         with open(STOCK, "rb") as f:
             return hashlib.md5(f.read()).hexdigest() == patch_fw.SRC_MD5
 
-    if os.path.exists(STOCK) and md5_ok():
-        return True
-    print("eufy's stock v1.4.1 firmware is needed (it isn't included in this repo).")
-    if not yes(f"Download it from eufy's update server?\n  {patch_fw.SRC_URL}\n", True):
-        return False
-    os.makedirs(FW_DIR, exist_ok=True)
-    urllib.request.urlretrieve(patch_fw.SRC_URL, STOCK)
-    if not md5_ok():
-        os.remove(STOCK)
-        print("Download doesn't match the expected MD5; removed it.")
-        return False
-    print("Downloaded and verified.")
-    return True
+    if not (os.path.exists(STOCK) and stock_ok()):
+        info("Downloading eufy's stock v1.4.1 firmware...")
+        os.makedirs(FW_DIR, exist_ok=True)
+        urllib.request.urlretrieve(patch_fw.SRC_URL, STOCK)
+        if not stock_ok():
+            os.remove(STOCK)
+            raise Abort("the download doesn't match the expected MD5")
+    ok("Stock firmware verified")
 
-
-def build(s: dict) -> bool:
     args = ["--broker", s["broker"], "--port", str(s["port"]), "--mqtt-user", s["mqtt_user"],
-            "--mqtt-pass", s["mqtt_pass"], "--src", STOCK, "-o", BUILT]
-    if not s["tls"]:
-        args.insert(2, "--no-tls")
-    r = subprocess.run([sys.executable, os.path.join(HERE, "patch_fw.py"), *args],
+            "--mqtt-pass", s["mqtt_pass"], "--src", STOCK, "-o", BUILT] + ([] if s["tls"] else ["--no-tls"])
+    r = subprocess.run([sys.executable, os.path.join(HERE, "patch_fw.py"), *args], capture_output=True, text=True)
+    if r.returncode:
+        raise Abort("patching failed:\n" + r.stdout + r.stderr)
+    ok(f"Patched for {s['broker']}:{s['port']}")
+
+
+# ------------------------------------------------------------- 4. flash --
+def ota(name: str, *extra: str) -> bool:
+    r = subprocess.run([sys.executable, os.path.join(HERE, "eufy_ota.py"), name, BUILT, *extra],
                        capture_output=True, text=True)
     if r.returncode:
-        print(r.stdout + r.stderr)
-        return False
-    return True
+        info((r.stdout + r.stderr).strip().splitlines()[-1])
+    return r.returncode == 0
 
 
-def flash(name: str, image: str, what: str) -> bool:
-    cfg = e.load_config().get(name, {})
-    st = plug_status(cfg)
-    if st not in ("on", "off"):
-        print(f"'{name}' is {st}; it must be reachable on the LAN to flash it.")
-        return False
-    if not yes(f"Flash {what} to '{name}' ({cfg['host']})?"):
-        return False
-    print("Dry run (write + verify the first chunk, then abort)...")
-    if not run_tool("eufy_ota.py", name, image, "--dry-run"):
-        print("Dry run failed; nothing was changed.")
-        return False
-    print("Flashing (every chunk is verified)...")
-    if run_tool("eufy_ota.py", name, image):
-        print(f"Done. '{name}' reboots into the new firmware in about 20 seconds.")
-        return True
-    print("Flashing failed. The plug keeps booting its current firmware; you can retry.")
-    return False
+def flash(name: str) -> None:
+    step(4, "Flash")
+    host = e.load_config()[name]["host"]
+    if not yes(f"Flash {name} ({host})? Don't unplug it while flashing.", False):
+        raise Abort("not flashed")
+    if not ota(name, "--dry-run"):
+        raise Abort("dry run failed; nothing was changed")
+    ok("Dry run passed")
+    info("Flashing, about a minute...")
+    if not ota(name):
+        raise Abort("flashing failed; the plug still boots its old firmware, so you can retry")
+    ok("Flashed and verified. The plug restarts in about 20 seconds.")
 
 
-def convert(s: dict, name: str | None = None) -> None:
-    print("\n== Convert a plug to local firmware ==")
-    name = name or pick_plug(e.load_config())
-    if not name or not ensure_stock() or not build(s):
-        return
-    mode = "TLS" if s["tls"] else "plain MQTT"
-    print(f"Firmware built: broker {s['broker']}:{s['port']} ({mode}), login '{s['mqtt_user']}'.")
-    if flash(name, BUILT, "the local firmware"):
-        print("Once it's back up it connects to your broker and shows up in Home Assistant")
-        print("(Settings -> Devices & services -> Discovered).")
+def done(s: dict) -> None:
+    print(f"\n{BOLD}Done{RESET}")
+    info("Make sure your broker accepts this login (Mosquitto add-on: Configuration → logins):")
+    info()
+    info("logins:")
+    info(f"  - username: {s['mqtt_user']}")
+    info(f"    password: {s['mqtt_pass']}")
+    info()
+    info("Home Assistant then shows the plug under Settings → Devices & services.")
 
 
-def restore(_s: dict) -> None:
-    print("\n== Restore eufy's stock firmware ==")
-    name = pick_plug(e.load_config())
-    if name and ensure_stock():
-        flash(name, STOCK, "eufy's stock firmware")
-
-
-# ----------------------------------------------------------------- control --
-def control(_s: dict) -> None:
-    name = pick_plug(e.load_config())
-    if not name:
-        return
-    cfg = e.load_config()[name]
-    act = ask("on / off / toggle", "toggle").lower()
-    try:
-        with e.Plug(cfg["host"], cfg["keycode"]) as p:
-            on = {"on": True, "off": False}.get(act, None)
-            p.set_power((not p.is_on()) if on is None else on)
-    except OSError as ex:
-        print(f"  failed: {ex}")
-        return
-    print(f"  {name}: {plug_status(cfg)}")
-
-
-# -------------------------------------------------------------------- main --
 def main() -> None:
-    print("T1203-Liberate: cloud-free eufy T1203 plugs for Home Assistant")
-    s = load_settings() or setup_settings()
-    actions = {"a": ("add a new plug", add_plug), "c": ("convert (flash) a plug", convert),
-               "p": ("switch a plug on/off", control), "r": ("restore stock firmware", restore),
-               "l": ("show the MQTT login", show_login), "s": ("change settings", None),
-               "q": ("quit", None)}
-    while True:
-        plugs = e.load_config()
-        print("\nPlugs:" if plugs else "\nNo plugs yet.")
-        with ThreadPoolExecutor(8) as pool:
-            for n, st in zip(plugs, pool.map(plug_status, plugs.values())):
-                print(f"  {n:<14} {plugs[n].get('host') or '-':<16} {st}")
-        print("\n" + "   ".join(f"[{k}] {v[0]}" for k, v in actions.items()))
-        k = input("> ").strip().lower()[:1]
-        if k == "q":
-            return
-        if k == "s":
-            s = setup_settings(s)
-        elif k in actions:
-            try:
-                actions[k][1](s)
-            except KeyboardInterrupt:
-                print("\n(cancelled)")
+    print(f"{BOLD}T1203-Liberate{RESET} · stock eufy T1203 → local MQTT firmware")
+    s = settings()
+    name = connect_wifi(s)
+    find_plug(name)
+    build_firmware(s)
+    flash(name)
+    done(s)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except Abort as ex:
+        print(f"\n  Stopped: {ex}")
+        sys.exit(1)
     except (KeyboardInterrupt, EOFError):
-        print()
+        print("\n  Cancelled.")
+        sys.exit(1)
